@@ -49,17 +49,28 @@
     </div>
   </header>
 
-  <div class="choices">
+  <ol class="etapes" aria-label="How it works">
+    <li><b>1</b> Add</li><li><b>2</b> Check</li><li><b>3</b> Send</li>
+  </ol>
+
+  <div class="choices" id="choixAccueil">
     <button class="btn primary big" id="goCam" type="button">Take a photo</button>
     <button class="btn big" id="goImport" type="button">Import a document<span class="sous-btn" id="importSous">image or PDF · or drop it here</span></button>
   </div>
 
-  <details class="home-plus" id="homePlus">
-  <summary>More</summary>
+  <div class="moi-accueil">
+    <button class="btn" id="goMoi" type="button">My details (optional)<span class="sous-btn">masked in every document, as person A</span></button>
+    <p class="hint" id="moiStatut" hidden></p>
+    <p class="home-links"><button class="link" id="goMoiQR" type="button">I already have my QR code</button></p>
+  </div>
+
   <div class="choices-pc" id="choixPC" hidden>
     <button class="btn" id="goColler" type="button">Paste a screenshot<span class="sous-btn">Ctrl+V</span></button>
     <button class="btn" id="goCapture" type="button">Capture the screen<span class="sous-btn">a window or a tab</span></button>
   </div>
+
+  <details class="home-plus" id="homePlus">
+  <summary>More</summary>
   <p class="hint">Kerckhoffs finds names and numbers on its own. You check, complete with your finger, then send.</p>
 
   <p class="home-links">
@@ -82,9 +93,9 @@
     <p class="hint">Kerckhoffs is in no app store: its only address is the address of this page. Open it in your browser, not from another app.</p>
     <p class="home-links"><button class="link" id="openVerif" type="button">Check my version</button></p>
     <p class="home-links"><button class="link" id="chercherMaj" type="button">Look for a new version</button></p>
-    <p class="home-links"><a class="link" id="lienFige" href="download/kerckhoffs-0.9.4.html" download>Frozen version, for sensitive use</a></p>
+    <p class="home-links"><a class="link" id="lienFige" href="download/kerckhoffs-0.9.5.html" download>Frozen version, for sensitive use</a></p>
   </details>
-  <p class="fineprint">Version 0.9.4 · Free software, AGPL 3.0 license. Provided as is: always check the result before sending it.</p>
+  <p class="fineprint">Version 0.9.5 · Free software, AGPL 3.0 license. Provided as is: always check the result before sending it.</p>
   </details>
 </main>
 
@@ -273,6 +284,7 @@
     <details class="group">
       <summary>My profile</summary>
       <p class="hint" id="pfStatut">No words saved yet.</p>
+      <button class="btn" id="pfMoi" type="button">My details (person A)</button>
       <button class="btn" id="pfSave" type="button">Save my profile (QR code)</button>
       <button class="btn" id="pfOpen" type="button">Open a profile (QR code image)</button>
       <input type="file" id="inProfil" accept="image/*" hidden>
@@ -300,8 +312,10 @@
         <label class="check"><input type="radio" name="style" value="noir" id="styleNoir"> Black, everywhere</label>
         <p class="hint">In every case, nothing is left underneath: the document sent is a brand new image.</p>
       </fieldset>
+      <label class="check"><input type="checkbox" id="optAuto" checked> Automatic detection</label>
+      <p class="hint">Turned off, Kerckhoffs masks and suggests nothing on its own: you mask with your finger or the rectangle. Your own words (What to mask, your profile) are still masked, and Remove Before Flight still checks before sending.</p>
       <label class="check"><input type="checkbox" id="optGaucher"> I'm left-handed: mirrored buttons</label>
-      <label class="check" id="camDirecteBloc"><input type="checkbox" id="optCamDirecte" checked> Open the camera directly</label>
+      <label class="check" id="camDirecteBloc"><input type="checkbox" id="optCamDirecte"> Open the camera directly</label>
       <label class="check"><input type="checkbox" id="optAnim" checked> Animations</label>
       <p class="hint">Letters fall like sand when you erase, and when the document is sent.</p>
       <label class="brush" for="brush">Finger size
@@ -361,6 +375,32 @@
 </div>
 
 <!-- Profil : créer ou ouvrir le QR code -->
+<section class="overlay" id="moi" hidden aria-label="My details">
+  <div class="overlay-inner moi-form">
+    <h3>My details</h3>
+    <p class="hint">Everything is optional. Kerckhoffs masks these details in every document, as person A: [PERSON_A], [ADDRESS_A], [AVS_A]… They stay on this device, in memory only, until you close Kerckhoffs. To keep them, save them as an encrypted QR code.</p>
+    <div class="moi-grille">
+      <label>First name<input type="text" id="moiPrenom" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Last name<input type="text" id="moiNom" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Date of birth<input type="text" id="moiNaissance" autocomplete="off" inputmode="numeric" placeholder="DD.MM.YYYY"></label>
+      <label>Address<input type="text" id="moiAdresse" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Street and number, postcode, town"></label>
+      <label>AHV / AVS number<input type="text" id="moiAVS" autocomplete="off" inputmode="numeric" placeholder="756.…"></label>
+      <label>Passport number<input type="text" id="moiPasseport" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>
+      <label>ID card number<input type="text" id="moiIdentite" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>
+      <label>IBAN<input type="text" id="moiIBAN" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>
+      <label>Phone<input type="text" id="moiTel" autocomplete="off" inputmode="tel"></label>
+      <label>Email<input type="text" id="moiEmail" autocomplete="off" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label class="large">Other numbers (separate with commas)<input type="text" id="moiAutres" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Insurance, client, tax number…"></label>
+    </div>
+    <p class="pf-erreur" id="moiErreur" role="alert"></p>
+    <div class="cerbere-foot">
+      <button class="btn" id="moiAnnuler" type="button">Cancel</button>
+      <button class="btn" id="moiOublier" type="button">Forget my details</button>
+      <button class="btn" id="moiQR" type="button">Save as QR code</button>
+      <button class="btn primary" id="moiOk" type="button">Use my details</button>
+    </div>
+  </div>
+</section>
 <section class="overlay" id="profil" hidden aria-label="My profile">
   <div class="overlay-inner">
     <div id="pfVueCreer" hidden>
@@ -377,6 +417,8 @@
       <h3>Your profile QR code</h3>
       <img id="pfImage" class="pf-image" alt="Encrypted Kerckhoffs profile QR code">
       <p id="pfInfo"></p>
+      <p class="hint"><strong>Keep this QR code and its passphrase in two different places.</strong> Together, they open your identity numbers.</p>
+      <p class="hint"><strong>Forgot your passphrase?</strong> No problem: nothing is stored anywhere. Just create a new profile.</p>
       <div class="cerbere-foot"><button class="btn" id="pfPartager" type="button">Share</button><button class="btn primary" id="pfEnregistrer" type="button">Save the image</button></div>
       <button class="btn pfFermer" type="button">Close</button>
     </div>
@@ -398,6 +440,14 @@
 </section>
 
 <!-- Après la détection : ce qui a été trouvé et masqué tout seul est d'abord soumis -->
+<section class="overlay" id="pdfPlage" hidden aria-label="Pages to open">
+  <div class="overlay-inner">
+    <h3 id="ppTitre"></h3>
+    <p>Kerckhoffs opens at most 20 pages at a time, so the device does not run out of memory. Which pages?</p>
+    <div class="pp-choix" id="ppChoix"></div>
+    <button class="btn" id="ppAnnuler" type="button">Cancel</button>
+  </div>
+</section>
 <section class="overlay" id="masquageAuto" hidden aria-label="Items found">
   <div class="overlay-inner">
     <h3 id="maTitre"></h3>

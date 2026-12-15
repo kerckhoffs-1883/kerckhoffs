@@ -207,10 +207,13 @@
   // Les petits mots courants (« rue », « de », « chemin »…) ne sont pas cherchés seuls : ils sont partout.
   var COURANTS = ("rue route avenue av chemin ch boulevard bd place pl allee impasse quai sentier strasse str weg gasse platz via viale piazza corso vicolo street road " +
     "de du des la le les et en au aux sur sous chez case postale numero no nr ref reference monsieur madame mme").split(" ");
+  // Compared in their simplified form, like the words read (simplifier() also maps look-alike characters).
+  var COURANTS_SIMPLES = COURANTS.map(function (m) { return simplifier(m); });
   K.motsACherche = function (valeur) {
     return String(valeur).split(/[\s,;\/-]+/).filter(function (m) {
       var s = simplifier(m);
-      return s.length >= 3 && COURANTS.indexOf(s) < 0 && !/^[0-9oisbz]{1,3}$/.test(s);
+      // Common words (les, vos, toutes…) are never searched on their own: they are everywhere.
+      return s.length >= 3 && COURANTS_SIMPLES.indexOf(s) < 0 && !(K.estCourant && K.estCourant(m)) && !/^[0-9oisbz]{1,3}$/.test(s);
     });
   };
   /* ---- Reconnaître un identifiant à sa forme, dans n'importe quel pays ----

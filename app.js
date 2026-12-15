@@ -8,6 +8,9 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const MAX_DIM = 2400;          // taille maximale d'une page, en pixels
+  const MAX_DIM_PDF_TEL = 1700;  // pages of a long PDF on a phone
+  const MAX_PAGES_PDF = 20;      // pages opened at a time from one PDF
+  const MAX_PAGES_TOTAL = 40;    // pages held at once
   const LIGHT_DIM = 1600;        // taille maximale d'une image allégée
   const abs = (p) => new URL(p, location.href).href;
 
@@ -93,13 +96,14 @@
       kOffVisage: "K:OFF · face left visible by the user",
       page: "Page",
       consigne: "Document masked with Kerckhoffs. Items in square brackets replace personal data. The same label always refers to the same thing; two different labels may also refer to the same thing, because Kerckhoffs never links items on its own. Please keep these labels in your answer.",
-      texteLu: "The text was read automatically from the image: if they differ, the image is right. [?] marks a word that could not be read reliably.",
+      texteLu: "The text was read automatically from the image: if they differ, the image is right. [?] alone marks a word that could not be read reliably; a number followed by [?] was read with doubt: check it on the image.",
       consigneGroupes: "Items sharing a letter were grouped by the user, not by Kerckhoffs.",
+      consigneMoi: "Every label ending in _A ([PERSON_A], [ADDRESS_A], [AVS_A]…) refers to the user, who entered these details in Kerckhoffs; other letters are other people or items.",
     },
   };
   const tr = (k) => TEXTES_DOC.en[k];
   // Type names in labels: [PERSONNE_A] is shown as [PERSON_A].
-  const TYPES_EN = { PERSONNE: "PERSON", NOM: "SURNAME", PRENOM: "FIRSTNAME", ADRESSE: "ADDRESS", NUMERO: "NUMBER", DONNEE: "DATA",
+  const TYPES_EN = { PERSONNE: "PERSON", NOM: "SURNAME", PRENOM: "FIRSTNAME", ADRESSE: "ADDRESS", NUMERO: "NUMBER", DONNEE: "DATA", IDCARD: "ID_CARD",
     LIEU: "PLACE", NAISSANCE: "BIRTH", TEL: "PHONE", MOTIF: "PATTERN", IDENT: "ID", REFERENCE: "REFERENCE" };
   const typeAffiche = (type) => TYPES_EN[type] || type;
 
@@ -121,6 +125,7 @@
   /* ------------------------------------------------------------ navigation */
   function openWork() {
     wipe();
+    if (profilSession) appliquerProfil(profilSession); // the profile in use stays for the whole session
     $("home").hidden = true;
     $("work").hidden = false;
     $("inFile").multiple = true;
@@ -200,13 +205,29 @@
     const pg = $("pages");
     pg.hidden = S.pages.length < 2;
     pg.textContent = "";
-    S.pages.forEach((p, i) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.textContent = "Page " + (i + 1);
-      b.setAttribute("aria-current", i === S.cur ? "true" : "false");
-      b.addEventListener("click", () => { S.cur = i; fitView(); render(); updateUI(); majStyleChip(); });
-      pg.append(b);
-    });
+    const allerA = (i) => { if (i < 0 || i >= S.pages.length) return; S.cur = i; fitView(); render(); updateUI(); majStyleChip(); };
+    if (S.pages.length >= 6) {
+      // Long document: a compact selector (‹ page 3 / 42 ›) that never covers the page.
+      const prec = document.createElement("button"), suiv = document.createElement("button"), liste = document.createElement("select");
+      prec.type = suiv.type = "button"; prec.textContent = "‹"; suiv.textContent = "›";
+      prec.setAttribute("aria-label", "Previous page"); suiv.setAttribute("aria-label", "Next page");
+      prec.disabled = S.cur === 0; suiv.disabled = S.cur === S.pages.length - 1;
+      liste.setAttribute("aria-label", "Go to page");
+      S.pages.forEach((p, i) => { const o = document.createElement("option"); o.value = i; o.textContent = `Page ${i + 1} / ${S.pages.length}`; liste.append(o); });
+      liste.value = String(S.cur);
+      prec.addEventListener("click", () => allerA(S.cur - 1)); suiv.addEventListener("click", () => allerA(S.cur + 1));
+      liste.addEventListener("change", () => allerA(Number(liste.value)));
+      pg.classList.add("compact"); pg.append(prec, liste, suiv);
+    } else {
+      pg.classList.remove("compact");
+      S.pages.forEach((p, i) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = "Page " + (i + 1);
+        b.setAttribute("aria-current", i === S.cur ? "true" : "false");
+        b.addEventListener("click", () => allerA(i));
+        pg.append(b);
+      });
+    }
     $("btnCopy").textContent = fmt() === "text" ? "Copy the text" : fmt() === "both" ? "Copy the image and text" : "Copy the image";
     majChip();
     majStyleChip();
@@ -310,16 +331,32 @@
           const pdfjsLib = await chargerPdfjs();
           // Aucun script du PDF n'est exécuté (enableScripting n'existe pas hors de la visionneuse) ; PDF.js 6 n'utilise plus eval.
           const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer(), disableFontFace: false, ...optionsPdf() }).promise;
-          for (let i = 1; i <= pdf.numPages; i++) {
+          // A long PDF is opened 20 pages at a time: every page is a large image, and a phone can run out of memory.
+          let debut = 1, fin = pdf.numPages;
+          if (pdf.numPages > MAX_PAGES_PDF) {
+            const plage = await choisirPlage(f.name, pdf.numPages);
+            if (!plage) { pdf.destroy(); setStatus("", false); continue; }
+            [debut, fin] = plage;
+          }
+          if (S.pages.length + added.length + (fin - debut + 1) > MAX_PAGES_TOTAL) {
+            pdf.destroy();
+            setStatus(`Kerckhoffs can hold ${MAX_PAGES_TOTAL} pages at once. Finish and send this document first, then open the next pages.`, true);
+            continue;
+          }
+          // On a phone, pages of a long PDF are drawn a little smaller, to save memory.
+          const dim = estTelephone() && fin - debut + 1 > 5 ? MAX_DIM_PDF_TEL : MAX_DIM;
+          for (let i = debut; i <= fin; i++) {
+            setStatus(`Reading the PDF… page ${i - debut + 1} / ${fin - debut + 1}`);
             const pg = await pdf.getPage(i);
             const v0 = pg.getViewport({ scale: 1 });
-            const vp = pg.getViewport({ scale: Math.min(3, MAX_DIM / Math.max(v0.width, v0.height)) });
+            const vp = pg.getViewport({ scale: Math.min(3, dim / Math.max(v0.width, v0.height)) });
             const c = document.createElement("canvas");
             c.width = Math.round(vp.width); c.height = Math.round(vp.height);
             const x = c.getContext("2d");
             x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
             await pg.render({ canvasContext: x, viewport: vp, annotationMode: 0 }).promise;
             added.push(newPage(c, `${f.name} p.${i}`));
+            pg.cleanup();
           }
           pdf.destroy();
         } else {
@@ -341,6 +378,23 @@
     }
   }
 
+  // Which 20 pages of a long PDF to open: 1–20, 21–40…
+  function choisirPlage(nom, n) {
+    $("ppTitre").textContent = `“${nom}” has ${n} pages`;
+    const box = $("ppChoix"); box.textContent = "";
+    return new Promise((ok) => {
+      const fermer = (v) => { $("pdfPlage").hidden = true; ok(v); };
+      for (let d = 1; d <= n; d += MAX_PAGES_PDF) {
+        const f = Math.min(n, d + MAX_PAGES_PDF - 1), b = document.createElement("button");
+        b.type = "button"; b.className = "btn" + (d === 1 ? " primary" : ""); b.textContent = `Pages ${d}–${f}`;
+        b.addEventListener("click", () => fermer([d, f]));
+        box.append(b);
+      }
+      $("ppAnnuler").onclick = () => fermer(null);
+      $("pdfPlage").hidden = false;
+    });
+  }
+
   /* Après la détection : ce que Kerckhoffs a trouvé et masqué tout seul est d'abord soumis à la personne.
    * « Tout masquer », « Ne rien masquer », ou « Choisir une par une » (chaque donnée montrée à son tour). */
   function proposerMasquage(list) {
@@ -350,10 +404,10 @@
       if (pi < 0) return;
       p.boxes.forEach((b) => { if (b.active && !String(b.key).startsWith("ZONE|")) items.push({ p, pi, b }); });
     });
-    if (!items.length) return;
+    if (!items.length) { if (moi) setStatus(compteRenduMoi(), true); return; }
     const n = items.length, s = n > 1 ? "s" : "";
     $("maTitre").textContent = `${n} item${s} found and masked automatically`;
-    $("maTexte").textContent = "Names, addresses, numbers, dates… Do you want to keep them masked?";
+    $("maTexte").textContent = "Names, addresses, numbers, dates… Do you want to keep them masked?" + (moi ? " " + compteRenduMoi() : "");
     $("masquageAuto").hidden = false;
     return new Promise((ok) => {
       const fermer = () => { $("masquageAuto").hidden = true; ok(); };
@@ -660,7 +714,14 @@
   $("optGaucher").addEventListener("change", () => { ecrireReglage("kerckhoffs-gaucher", $("optGaucher").checked ? "1" : "0"); majGaucher(); });
   const estTelephone = () => matchMedia("(pointer: coarse)").matches;
   $("camDirecteBloc").hidden = !estTelephone();
-  $("optCamDirecte").checked = lireReglage("kerckhoffs-camera-directe", "1") === "1";
+  $("optCamDirecte").checked = lireReglage("kerckhoffs-camera-directe", "0") === "1";
+  // Manual mode: no automatic detection (the user's own words and choices still apply).
+  $("optAuto").checked = lireReglage("kerckhoffs-detection-auto", "1") === "1";
+  $("optAuto").addEventListener("change", () => {
+    ecrireReglage("kerckhoffs-detection-auto", $("optAuto").checked ? "1" : "0");
+    if (S.pages.some((q) => q.lines)) { S.tokens = new Map(); S.counters = {}; S.pages.forEach((q) => { if (q.lines) detect(q); }); changed(); render(); renderLegend(); }
+    setStatus($("optAuto").checked ? "Automatic detection is on." : "Manual mode: Kerckhoffs masks nothing on its own. Erase with your finger or the rectangle.", true);
+  });
   $("optCamDirecte").addEventListener("change", () => ecrireReglage("kerckhoffs-camera-directe", $("optCamDirecte").checked ? "1" : "0"));
 
   // Le menu : un panneau qui monte du bas de l'écran (sur un grand écran, il se range sur le côté)
@@ -827,7 +888,7 @@
     p.boxes.forEach((b) => { b.etiquettes = aEcrire; drawBox(c, b, final, p); b.etiquettes = null; });
     // Ce qui est effacé sans étiquette (le doigt, un rectangle « Masquer ») porte la marque rouge « kerckhoffs.app » :
     // on voit qu'il y avait là une information, même en couleur papier. Taille fixe, découpée par la zone, comme un ticket à gratter.
-    p.strokes.forEach((st) => { if (!st.ref) marquer(c, p, st); });
+    marquerTout(c, p);
     // Les étiquettes des rectangles nommés passent en premier.
     const deja = [];
     p.strokes.forEach((st) => {
@@ -915,6 +976,61 @@
       }
     }
     c.restore();
+  }
+  // Marks for all unlabelled erased areas. Areas that touch or overlap are grouped, so each group gets one mark
+  // (or one pattern) instead of several marks printed on top of each other.
+  function boiteTrait(st) {
+    if (st.kind === "rect") return { x: st.x, y: st.y, w: st.w, h: st.h };
+    const xs = st.pts.map((q) => q[0]), ys = st.pts.map((q) => q[1]), m = st.w / 2 + 2;
+    const x = Math.min(...xs) - m, y = Math.min(...ys) - m;
+    return { x, y, w: Math.max(...xs) + m - x, h: Math.max(...ys) + m - y };
+  }
+  function grouperTraits(traits, marge) {
+    const groupes = [];
+    const touche = (a, b) => a.x - marge < b.x + b.w && b.x - marge < a.x + a.w && a.y - marge < b.y + b.h && b.y - marge < a.y + a.h;
+    traits.forEach((st) => {
+      const bx = boiteTrait(st);
+      const lies = groupes.filter((g) => g.boites.some((q) => touche(q, bx)));
+      const g = { traits: [st], boites: [bx] };
+      lies.forEach((l) => { g.traits.push(...l.traits); g.boites.push(...l.boites); groupes.splice(groupes.indexOf(l), 1); });
+      groupes.push(g);
+    });
+    return groupes;
+  }
+  function marquerTout(c, p) {
+    const libres = p.strokes.filter((st) => !st.ref);
+    // Labelled rectangles over words keep their own handling.
+    libres.filter((st) => st.surMots && st.kind !== "rect").forEach((st) => marquer(c, p, st));
+    const traits = libres.filter((st) => !st.surMots && (st.kind === "rect" || (st.kind === "line" && st.pts && st.pts.length)));
+    const h = tailleMarque(p);
+    grouperTraits(traits, h * 0.3).forEach((g) => {
+      if (g.traits.length === 1) { marquer(c, p, g.traits[0]); return; }
+      const u = unionDe(g.boites), bx = Math.floor(u.x), by = Math.floor(u.y), bw = Math.ceil(u.w) + 1, bh = Math.ceil(u.h) + 1;
+      if (bw <= 0 || bh <= 0) return;
+      const fond = couleurDe(g.traits[0], p);
+      const o = document.createElement("canvas"); o.width = bw; o.height = bh;
+      const x = o.getContext("2d");
+      x.font = `700 ${h}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`; x.fillStyle = "#d0021b"; x.textBaseline = "middle";
+      const tw = x.measureText(MARQUE).width + h;
+      const lignes = g.traits.every((st) => st.kind === "rect");
+      if (bw < tw * 0.55 + h) { // small group: logos with ":ON"
+        const pasX = p.kOff ? h * 1.1 : h * 2.1;
+        for (let yy = h / 2; yy < bh + h; yy += h * 1.2) for (let xx = 0; xx < bw + h; xx += pasX) { dessinerLogo(x, xx, yy, h, fond); if (!p.kOff) kOn(x, xx + h * 0.8, yy, h); }
+      } else if (lignes && bh < h * 2.6) { // one line of rectangles: one mark at the start of the line
+        x.fillText(MARQUE, h * 0.2, bh / 2);
+      } else if (bh < h * 2.6) { // one band of finger strokes: one row of marks, in the middle of the band
+        for (let xx = h * 0.2; xx < bw; xx += tw) x.fillText(MARQUE, xx, bh / 2);
+      } else {
+        for (let yy = h / 2; yy < bh + h; yy += h * 1.8) for (let xx = (Math.round(yy / h) % 2) ? 0 : -tw / 2; xx < bw; xx += tw) x.fillText(MARQUE, xx, yy);
+      }
+      // Keep the marks only where the group was erased: the union of its areas, drawn once as a mask.
+      const masque = document.createElement("canvas"); masque.width = bw; masque.height = bh;
+      const mx = masque.getContext("2d"); mx.translate(-bx, -by);
+      g.traits.forEach((st) => strokePath(mx, st.kind === "rect" ? { kind: "rect", x: st.x, y: st.y, w: st.w, h: st.h } : { kind: "line", w: st.w, pts: st.pts }, "#000"));
+      x.globalCompositeOperation = "destination-in";
+      x.drawImage(masque, 0, 0);
+      c.drawImage(o, bx, by);
+    });
   }
   const unionDe = (rects) => {
     const x0 = Math.min(...rects.map((r) => r.x)), y0 = Math.min(...rects.map((r) => r.y));
@@ -2152,6 +2268,184 @@
   const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
   const isWordChar = (c) => !!c && /[a-z0-9]/i.test(c);
 
+  const detectionAuto = () => !$("optAuto") || $("optAuto").checked;
+
+  /* ---------------------------------------------------------------- My details (the user is person A)
+   * Entered by the user (or read from their encrypted QR code), kept in memory only, never written to the device.
+   * Every place they appear is masked with person A's letter: [PERSON_A], [ADDRESS_A], [AVS_A]… */
+  let moi = null;
+  const CHAMPS_MOI = [
+    ["prenom", "moiPrenom"], ["nom", "moiNom"], ["naissance", "moiNaissance"], ["adresse", "moiAdresse"], ["avs", "moiAVS"],
+    ["passeport", "moiPasseport"], ["identite", "moiIdentite"], ["iban", "moiIBAN"], ["tel", "moiTel"], ["email", "moiEmail"],
+  ];
+  // Numbers of the profile: [field, internal type, name shown to the user]
+  const NUMEROS_MOI = [["avs", "AVS", "AHV / AVS number"], ["passeport", "PASSPORT", "passport number"], ["identite", "IDCARD", "ID card number"],
+    ["iban", "IBAN", "IBAN"], ["tel", "TEL", "phone number"]];
+  const NOMS_MOI = { nom: "name", adresse: "address", naissance: "date of birth", email: "email", avs: "AHV / AVS number", passeport: "passport number",
+    identite: "ID card number", iban: "IBAN", tel: "phone number" };
+  const champSur = (v) => typeof v === "string" && v.length <= LIMITES.longueur && !/[\u0000-\u001f<>]/.test(v);
+  function validerMoi(o) {
+    if (o == null) return null;
+    if (typeof o !== "object" || Array.isArray(o)) return false;
+    const cles = CHAMPS_MOI.map((c) => c[0]).concat("autres");
+    if (Object.keys(o).some((k) => !cles.includes(k))) return false;
+    for (const [k] of CHAMPS_MOI) if (o[k] != null && !champSur(o[k])) return false;
+    if (o.autres != null && !(Array.isArray(o.autres) && o.autres.length <= 20 && o.autres.every(champSur))) return false;
+    return o;
+  }
+  function lireMoi() {
+    const o = {};
+    CHAMPS_MOI.forEach(([k, id]) => { const v = $(id).value.trim().replace(/\s+/g, " "); if (v) o[k] = v; });
+    const autres = $("moiAutres").value.split(",").map((x) => x.trim()).filter(Boolean);
+    if (autres.length) o.autres = autres;
+    return Object.keys(o).length ? o : null;
+  }
+  function remplirMoi(o) {
+    CHAMPS_MOI.forEach(([k, id]) => { $(id).value = (o && o[k]) || ""; });
+    $("moiAutres").value = o && o.autres ? o.autres.join(", ") : "";
+  }
+  function moiTermes() {
+    if (!moi) return [];
+    const out = [], origine = "your details";
+    const nom = [moi.prenom, moi.nom].filter(Boolean).join(" ");
+    if (nom) {
+      out.push({ type: "PERSONNE", value: nom, key: "MOI|PERSONNE", origine, moi: true });
+      nom.split(/\s+/).filter((w) => w.length >= 3 && !K.estCourant(w)).forEach((w) => out.push({ type: "PERSONNE", value: nom, key: "MOI|PERSONNE", needle: w, origine, moi: true }));
+    }
+    if (moi.adresse) {
+      out.push({ type: "ADRESSE", value: moi.adresse, key: "MOI|ADRESSE", origine, moi: true });
+      // Each part of the address (street, then postcode and town) is often on its own line.
+      moi.adresse.split(",").map((x) => x.trim()).filter((x) => x.length >= 4 && x !== moi.adresse)
+        .forEach((x) => out.push({ type: "ADRESSE", value: moi.adresse, key: "MOI|ADRESSE", needle: x, origine, moi: true }));
+    }
+    return out;
+  }
+  // A value typed by the user becomes a pattern that accepts spaces, dots, dashes or slashes between its characters.
+  const echapper = (c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function motifSouple(valeur) {
+    const signes = String(valeur).replace(/[^A-Za-z0-9]/g, "");
+    if (signes.length < 4) return null;
+    return new RegExp("(?<![A-Za-z0-9])" + signes.split("").map(echapper).join("[\\s.\\-/]{0,2}") + "(?![A-Za-z0-9])", "gi");
+  }
+  const MOIS_EN = "january|february|march|april|may|june|july|august|september|october|november|december";
+  const MOIS_FR = ["janvier", "f[ée]vrier", "mars", "avril", "mai", "juin", "juillet", "ao[ûu]t", "septembre", "octobre", "novembre", "d[ée]cembre"];
+  const MOIS_DE = ["januar", "februar", "m[äa]rz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
+  // Date of birth, in the ways it is usually written: 12.03.1980, 12/3/80, 1980-03-12, 12 mars 1980, 12 March 1980, March 12, 1980.
+  function motifNaissance(texte) {
+    const m = String(texte).match(/^(\d{1,2})[.\/\- ](\d{1,2})[.\/\- ](\d{4})$/) || String(texte).match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (!m) return null;
+    let [j, mo, a] = m[1].length === 4 ? [+m[3], +m[2], +m[1]] : [+m[1], +m[2], +m[3]];
+    if (!(j >= 1 && j <= 31 && mo >= 1 && mo <= 12 && a > 1900)) return null;
+    const J = `0?${j}`, M = `0?${mo}`, A = `(?:${a}|${String(a).slice(2)})`;
+    const en = MOIS_EN.split("|")[mo - 1], fr = MOIS_FR[mo - 1], de = MOIS_DE[mo - 1], courtEn = en.slice(0, 3);
+    const formes = [
+      `${J}[./\\-]\\s?${M}[./\\-]\\s?${A}`, `${a}-0?${mo}-0?${j}`,
+      `${J}(?:er|\\.)?\\s+(?:${fr}|${de}|${en}|${courtEn}\\.?)\\s+${a}`, `(?:${en}|${courtEn}\\.?)\\s+${J},?\\s+${a}`,
+    ];
+    return new RegExp(`(?<![0-9])(?:${formes.join("|")})(?![0-9])`, "gi");
+  }
+  function moiRegles() {
+    if (!moi) return [];
+    const out = [];
+    NUMEROS_MOI.forEach(([k, type, nom]) => {
+      if (!moi[k]) return;
+      const re = motifSouple(moi[k]); if (re) out.push({ id: "moi-" + k, type, re, cle: "MOI|" + type, moi: nom });
+      // A Swiss phone number is also written 079… when it was given as +41 79…, and the other way round.
+      if (k === "tel") {
+        const d = moi.tel.replace(/\D/g, "");
+        const autre = /^0041/.test(d) ? "0" + d.slice(4) : /^41/.test(d) && /^\+/.test(moi.tel.trim()) ? "0" + d.slice(2) : /^0[1-9]/.test(d) ? "41" + d.slice(1) : null;
+        const re2 = autre && motifSouple(autre); if (re2) out.push({ id: "moi-tel2", type, re: re2, cle: "MOI|" + type, moi: nom });
+      }
+    });
+    (moi.autres || []).forEach((v, i) => { const re = motifSouple(v); if (re) out.push({ id: "moi-autre" + i, type: "NUMERO", re, cle: "MOI|NUMERO|" + i, moi: "number" }); });
+    if (moi.naissance) { const re = motifNaissance(moi.naissance); if (re) out.push({ id: "moi-naissance", type: "NAISSANCE", re, cle: "MOI|NAISSANCE", moi: "date of birth" }); }
+    if (moi.email) out.push({ id: "moi-email", type: "EMAIL", re: new RegExp("(?<![\\w.+-])" + echapper(moi.email) + "(?![\\w-])", "gi"), cle: "MOI|EMAIL", moi: "email" });
+    return out;
+  }
+  // Numbers of the document that differ from one of yours by a single digit (a misread digit, or a typo).
+  function moiPresque(raw) {
+    if (!moi) return [];
+    const miens = NUMEROS_MOI.filter(([k]) => moi[k]).map(([k, type, nom]) => ({ d: moi[k].replace(/\D/g, ""), type, nom }))
+      .concat((moi.autres || []).map((v) => ({ d: v.replace(/\D/g, ""), type: "NUMERO", nom: "number" }))).filter((x) => x.d.length >= 6);
+    if (!miens.length) return [];
+    const out = [], re = /(?<![0-9])\d(?:[\s.\-\/]{0,2}\d){5,30}(?![0-9])/g;
+    let m;
+    while ((m = re.exec(raw))) {
+      const d = m[0].replace(/\D/g, "");
+      for (const x of miens) {
+        if (d.length !== x.d.length || d === x.d) continue;
+        let diff = 0; for (let i = 0; i < d.length && diff < 2; i++) if (d[i] !== x.d[i]) diff++;
+        if (diff === 1) { out.push({ debut: m.index, fin: m.index + m[0].length, valeur: m[0], type: x.type, nom: x.nom }); break; }
+      }
+    }
+    return out;
+  }
+  // [key, type] of each of the user's details: they reserve the letter A.
+  function typesMoi() {
+    if (!moi) return [];
+    const out = [];
+    if (moi.prenom || moi.nom) out.push(["MOI|PERSONNE", "PERSONNE"]);
+    if (moi.adresse) out.push(["MOI|ADRESSE", "ADRESSE"]);
+    if (moi.naissance) out.push(["MOI|NAISSANCE", "NAISSANCE"]);
+    if (moi.email) out.push(["MOI|EMAIL", "EMAIL"]);
+    NUMEROS_MOI.forEach(([k, type]) => { if (moi[k]) out.push(["MOI|" + type, type]); });
+    (moi.autres || []).forEach((v, i) => { if (i === 0) out.push(["MOI|NUMERO|0", "NUMERO"]); });
+    return out;
+  }
+  // What was found of the user's details in the document, and what was not.
+  function compteRenduMoi() {
+    if (!moi) return "";
+    const trouves = new Set(), presque = [];
+    S.pages.forEach((p) => p.boxes.forEach((b) => {
+      if (String(b.key).startsWith("MOI|") && b.active) trouves.add(String(b.key).split("|")[1]);
+      if (String(b.key).startsWith("PRES|")) presque.push(b);
+    }));
+    const champ = { PERSONNE: "nom", ADRESSE: "adresse", EMAIL: "email", NAISSANCE: "naissance", AVS: "avs", PASSPORT: "passeport", IDCARD: "identite", IBAN: "iban", TEL: "tel" };
+    const donnes = ["nom", "adresse", "naissance", "email", "avs", "passeport", "identite", "iban", "tel"].filter((k) => (k === "nom" ? moi.prenom || moi.nom : moi[k]));
+    const vus = donnes.filter((k) => [...trouves].some((t) => champ[t] === k));
+    const absents = donnes.filter((k) => !vus.includes(k));
+    let t = `Your details: ${vus.length ? vus.length + " found and masked as person A (" + vus.map((k) => NOMS_MOI[k]).join(", ") + ")" : "none found"}.`;
+    if (absents.length) t += ` Not in this document: ${absents.map((k) => NOMS_MOI[k]).join(", ")}.`;
+    if (presque.length) t += ` ${presque.length} number${presque.length > 1 ? "s look" : " looks"} like one of yours, with one digit different: masked, but check ${presque.length > 1 ? "them" : "it"}.`;
+    return t;
+  }
+  function majMoiAccueil() {
+    const n = moi ? Object.keys(moi).filter((k) => k !== "prenom").length + (moi.autres ? moi.autres.length - 1 : 0) : 0;
+    $("moiStatut").hidden = !moi;
+    $("moiStatut").textContent = moi ? `Your details are active for this session (${n} item${n > 1 ? "s" : ""}), as person A.` : "";
+    $("goMoi").firstChild.textContent = moi ? "My details" : "My details (optional)";
+  }
+  function ouvrirMoi() {
+    remplirMoi(moi); $("moiErreur").textContent = ""; $("moiOublier").hidden = !moi; $("moi").hidden = false;
+    try { $("moiPrenom").focus(); } catch (e) {}
+  }
+  function appliquerMoi(o) {
+    moi = o;
+    if (profilSession) { if (o) profilSession.moi = o; else delete profilSession.moi; }
+    majMoiAccueil(); majProfilStatut();
+    if (S.pages.some((p) => p.lines)) { S.tokens = new Map(); S.counters = {}; S.pages.forEach((p) => { if (p.lines) detect(p); }); changed(); render(); renderLegend(); setStatus(compteRenduMoi() || "Your details are forgotten.", true); }
+  }
+  $("goMoi").addEventListener("click", ouvrirMoi);
+  $("pfMoi").addEventListener("click", () => { closeSheet(); ouvrirMoi(); });
+  $("moiAnnuler").addEventListener("click", () => { $("moi").hidden = true; });
+  $("moiOublier").addEventListener("click", () => { $("moi").hidden = true; remplirMoi(null); if (profilSession) delete profilSession.moi; appliquerMoi(null); });
+  $("goMoiQR").addEventListener("click", () => $("inProfil").click());
+  $("moiQR").addEventListener("click", () => {
+    const o = lireMoi();
+    if (!o) { $("moiErreur").textContent = "Fill in at least one field first."; return; }
+    if (!validerMoi(o)) { $("moiErreur").textContent = "A field is too long or contains characters that are not allowed."; return; }
+    if (o.naissance && !motifNaissance(o.naissance)) { $("moiErreur").textContent = "Date of birth: write it as DD.MM.YYYY, for example 12.03.1980."; return; }
+    $("moi").hidden = true; appliquerMoi(o);
+    $("pfPass").value = ""; $("pfPass2").value = ""; vue("pfVueCreer");
+  });
+  $("moiOk").addEventListener("click", () => {
+    const o = lireMoi();
+    if (o && !validerMoi(o)) { $("moiErreur").textContent = "A field is too long or contains characters that are not allowed."; return; }
+    if (o && o.naissance && !motifNaissance(o.naissance)) { $("moiErreur").textContent = "Date of birth: write it as DD.MM.YYYY, for example 12.03.1980."; return; }
+    $("moi").hidden = true;
+    appliquerMoi(o);
+    if (o && !S.pages.length) setStatus("");
+  });
   function userTerms() {
     const out = [];
     const ORIGINES = { tNames: "your names (What to mask)", tAddr: "your addresses (What to mask)", tOther: "your terms (What to mask)" };
@@ -2162,6 +2456,7 @@
       if (splitWords) t.split(/\s+/).filter((w) => w.length >= 3).forEach((w) => out.push({ type, value: t, key, needle: w, origine }));
     });
     add("tNames", "PERSONNE", true); add("tAddr", "ADRESSE", false); add("tOther", "DONNEE", false);
+    out.push(...moiTermes());
     // Dernier balayage, valeurs lues après une étiquette (« Nom : … ») et zones référencées : cherchées partout ailleurs.
     (S.balayage || []).concat(S.appris || []).forEach((t) => {
       t = { ...t, origine: t.ref ? "Tag" : t.appris ? "a name or address found after a label" : "the final sweep" };
@@ -2176,6 +2471,8 @@
   const lettre = (n) => { let s = ""; while (n > 0) { n--; s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26); } return s; };
   function tokenFor(key, type, value) {
     if (!S.tokens.has(key)) {
+      // With My details in use, the letter A means the user, for every type: others start at B.
+      if (moi && S.counters[type] == null && type !== "NOM" && !String(key).startsWith("MOI|")) S.counters[type] = 1;
       S.counters[type] = (S.counters[type] || 0) + 1;
       // Une étiquette renommée par l'utilisateur garde son nouveau nom, même si la détection est refaite.
       const propre = S.renomme && S.renomme.get(key);
@@ -2189,7 +2486,8 @@
    * (« Dupont » le père et « Dupont » la fille ne sont pas la même personne). Deux endroits ne partagent une lettre que si
    * l'utilisateur l'a décidé : « Tous les pareils » (correspondance exacte, jamais « presque pareil »), ou un regroupement
    * fait à la main (Relier…). Kerckhoffs trouve et masque ; c'est l'utilisateur qui relie. */
-  const occBox = (b, pi) => (b.source === "All matches" ? b.key : "OCC|" + pi + "|" + b.ancre);
+  // The user's own details (My details) are the user's own decision: every place they appear shares person A's letter.
+  const occBox = (b, pi) => (b.source === "All matches" || String(b.key).startsWith("MOI|") ? b.key : "OCC|" + pi + "|" + b.ancre);
   const occTrait = (st, pi) => "REF|" + pi + "|" + Math.round(st.x) + "," + Math.round(st.y);
   function lienDe(occ) { const g = S.groupes && S.groupes.get(occ); return g ? "GRP|" + g : occ; }
   // Tous les éléments qui portent une étiquette : les zones détectées, et les rectangles nommés (« C'est : un nom »).
@@ -2226,6 +2524,9 @@
       ici.sort((a, b) => (Math.abs(a.y - b.y) < 12 ? a.x - b.x : a.y - b.y));
       aNommer.push(...ici);
     });
+    // The user's own details take the letter A of each type, before anything else, even when absent from the document:
+    // then an AVS number that is not yours is never [AVS_A].
+    typesMoi().forEach(([cle, type]) => tokenFor(cle, type, ""));
     aNommer.forEach((e) => { if (e.box) e.box.token = tokenFor(lienDe(e.box.occ), e.box.type || String(e.box.key).split("|")[0], e.box.value); else jetonTrait(e.st); });
     ensuite.forEach((b) => { b.token = tokenFor(lienDe(b.occ), b.type || String(b.key).split("|")[0], b.value); });
   }
@@ -2373,7 +2674,8 @@
 
   function detect(p) {
     if (p.kOff) { p.boxes = []; attribuerJetons(); return; } // K:OFF : Kerckhoffs ne lit rien, il ne masque rien tout seul
-    const terms = userTerms();
+    const auto = detectionAuto(); // manual mode: only the user's own words and choices
+    const terms = userTerms().filter((t) => auto || !t.appris);
     const separes = champsSepares(p);
     const previous = new Map(p.boxes.map((b) => [b.ancre || b.key + "@" + b.x + "," + b.y, b.active]));
     p.boxes = [];
@@ -2421,23 +2723,44 @@
           take(nr, k, k + needle.length, t.type, t.value, t.key, null, t.origine);
         }
       }
+      // Then the user's own details, exactly as written, before any automatic rule: they take person A's letter.
+      for (const t of moiTermes()) {
+        const needle = norm(t.needle || t.value);
+        let from = 0, k;
+        while (needle && (k = nrm.indexOf(needle, from)) > -1) {
+          from = k + 1;
+          if (isWordChar(nrm[k - 1]) || isWordChar(nrm[k + needle.length])) continue;
+          // A name inside an email address: the email rule masks the whole address, as an email.
+          const iMot = nr.findIndex(([a, z]) => k >= a && k < z);
+          if (iMot >= 0 && /@/.test(words[iMot].text)) continue;
+          take(nr, k, k + needle.length, t.type, t.value, t.key, null, t.origine);
+        }
+      }
       // Les valeurs écrites sous une étiquette (formulaires officiels).
-      for (const v of auDessus.get(line.numero) || []) {
+      for (const v of auto ? auDessus.get(line.numero) || [] : []) {
         const type = typePersonne(v.type, v.libelle, separes);
         const cle = type + "|" + (/\d/.test(v.valeur) ? v.valeur.replace(/[\s.]/g, "").toLowerCase() : norm(v.valeur));
         take(rr, v.debut, v.fin, type, v.valeur, cle, null, `the label above, “${v.libelle || v.etiquette}”`);
       }
-      for (const r of rules().concat(S.extra)) {
+      // A number that looks like one of yours, with one digit different (a misread digit): masked, and shown to you to check.
+      for (const c of moiPresque(raw)) {
+        const n0 = p.boxes.length;
+        take(rr, c.debut, c.fin, c.type, c.valeur, "PRES|" + c.valeur.replace(/\D/g, ""), null, "looks like your " + c.nom + ", with one digit different: check it");
+        if (p.boxes.length > n0) p.boxes[p.boxes.length - 1].presque = true;
+      }
+      for (const r of moiRegles().concat(auto ? rules() : [], S.extra)) {
         r.re.lastIndex = 0;
         let m;
         while ((m = r.re.exec(raw))) {
           const v = m[0].trim();
           const bad = r.check && !r.check(v);
           if (bad && r.silent) continue; // faux positif connu : on ignore
-          take(rr, m.index, m.index + m[0].length, r.type, v, r.type + "|" + v.replace(/[\s.]/g, "").toLowerCase(), bad ? "to check" : null,
+          take(rr, m.index, m.index + m[0].length, r.type, v, r.cle || r.type + "|" + v.replace(/[\s.]/g, "").toLowerCase(), bad ? "to check" : null,
+            r.moi ? "your details (" + r.moi + ")" :
             r.forme || r.numero || String(r.id).startsWith("sel-") ? "All matches" : String(r.id).startsWith("balayage") ? "the final sweep" : "detection: " + (r.label || typeAffiche(r.type).toLowerCase()));
         }
       }
+
       // Zones répétées : si du texte se trouve au même endroit que sur une page précédente, il est masqué.
       for (const z of S.zones) {
         const W = p.img.width, H = p.img.height, mx = 0.02 * W, my = 0.02 * H;
@@ -2448,13 +2771,13 @@
         });
       }
       // Valeurs qui suivent une étiquette de formulaire (« Nom : », « Né le »…), voir rules/labels.js
-      for (const v of K.valeursApresEtiquettes(raw)) {
+      for (const v of auto ? K.valeursApresEtiquettes(raw) : []) {
         const type = typePersonne(v.etiquette.type, v.mot || v.etiquette.mots[0], separes);
         take(rr, v.debut, v.fin, type, v.valeur, type + "|" + norm(v.valeur), null, "what follows the label “" + (v.mot || v.etiquette.mots[0]) + "”");
       }
       // Identifiants reconnus à leur forme, dans n'importe quel pays (rules/registry.js : K.formeIdentifiant).
       // Forme très typique : masqué d'office. Forme douteuse : signalé avant l'envoi, dans Remove Before Flight.
-      for (const c of K.candidatsIdentifiant(raw)) {
+      for (const c of auto ? K.candidatsIdentifiant(raw) : []) {
         if (c.niveau === 2) take(rr, c.debut, c.fin, "IDENT", c.valeur, "IDENT|" + c.valeur.replace(/[\s.\-\/_]/g, "").toLowerCase(), null, "its identifier shape");
       }
       for (const t of terms) {
@@ -2555,11 +2878,11 @@
       const masques = S.pages.flatMap((p) => p.boxes.flatMap((b) => (b.words || []).map((w) => w.text)));
       const estMasque = (t) => trouvees.has(t.key) || (K.motsACherche(t.value).length > 0 &&
         K.motsACherche(t.value).every((c) => masques.some((m) => K.ressemble(m, c) || norm(m).includes(norm(c)))));
-      const absents = [...new Map(userTerms().filter((t) => !t.needle && !estMasque(t)).map((t) => [t.key, t.value])).values()];
-      const manque = absents.length
+      const absents = [...new Map(userTerms().filter((t) => !t.needle && !t.moi && !estMasque(t)).map((t) => [t.key, t.value])).values()];
+      const manque = (absents.length
         ? ` Not found: “${absents.slice(0, 4).join("”, “")}”${absents.length > 4 ? "…" : ""}. ` +
           "The photo may be too faint there: frame it with “Rectangle”."
-        : "";
+        : "") + (moi ? " " + compteRenduMoi() : "");
       let galerie = S.galerie ? PHRASE_GALERIE + " " : ""; S.galerie = false;
       // La qualité : K:OFF si une page ne se lit pas du tout ; sinon, une seule fois, le message de qualité moyenne.
       if (list.some((q) => q.kOff)) galerie = MESSAGE_KOFF + " " + galerie;
@@ -2697,6 +3020,7 @@
   // La consigne pour l'IA, en tête du texte envoyé.
   // « L'image fait foi » : seulement quand le texte a été lu sur une image (pas pour un texte collé), et que l'image part aussi.
   const consigne = () => tr("consigne") + (regroupementsFaits() ? " " + tr("consigneGroupes") : "") +
+    (S.pages.some((p) => p.boxes.some((b) => b.active && String(b.key).startsWith("MOI|"))) ? " " + tr("consigneMoi") : "") +
     (S.pages.some((p) => !p.texte) ? " " + tr("texteLu") : "");
   function finalCanvas(p, masked) {
     const c = document.createElement("canvas");
@@ -2768,9 +3092,12 @@
     // Un débris : deux signes au plus, entourés de ponctuation (« ge)) », « == ») ; une virgule ou un point final ne compte pas.
     if (signes.length <= 2 && /[^A-Za-zÀ-ÿ0-9]/.test(t.replace(/[.,:;]$/, ""))) return null;
     if (!signes.length) return null;
-    if (/^\d{2,}$/.test(t) && montants.some((x1) => Math.abs(x1 - w.bbox.x1) < largeur * 0.03)) return "[?]";
+    // An amount read with doubt is kept as read, followed by [?]: the AI knows the figure is there and must check it on the image.
+    const nombre = /^-?[\d'’.,]*\d[\d'’.,]*$/.test(t);
+    if (/^\d{2,}$/.test(t) && montants.some((x1) => Math.abs(x1 - w.bbox.x1) < largeur * 0.03)) return t + " [?]";
     if (w.conf == null || w.conf >= (chiffres ? SEUIL_CHIFFRES : SEUIL_LETTRES)) return t;
     if (signes.length <= 2 && !chiffres) return null;
+    if (nombre) return t + " [?]";
     return "[?]";
   }
   async function buildText(masked) {
@@ -2965,12 +3292,13 @@
   let profilSnapshot = "";       // contenu du profil au dernier enregistrement ou ouverture
   let profilEnAttente = null;    // texte du QR code lu, en attente de la phrase de passe
   let profilLu = null;           // profil déchiffré, en attente de confirmation
+  let profilSession = null;      // the profile in use: kept in memory (never on the device) and applied again to each new document
 
   const liste = (id) => $(id).value.split(",").map((s) => s.trim()).filter(Boolean);
   // Format des QR codes de préférences. RÈGLE : une nouvelle version de Kerckhoffs doit toujours savoir lire
   // les QR codes des versions précédentes. On n'enlève jamais un format : si FORMAT_PROFIL augmente,
   // validerProfil continue d'accepter les anciens et complète ce qui leur manque.
-  const FORMAT_PROFIL = 1;
+  const FORMAT_PROFIL = 2; // 2: adds "moi", the user's own details (person A)
   function profilActuel() {
     return {
       v: FORMAT_PROFIL,
@@ -2979,16 +3307,17 @@
       numeros: S.extra.filter((r) => r.numero).map((r) => r.numero),
       zones: [], // les zones répétées ne servent que pour le document en cours : elles ne sont jamais gardées
       dates: S.extra.some((r) => r.id === "sel-date"),
+      ...(moi ? { moi } : {}),
     };
   }
-  const profilVide = (p) => !p.noms.length && !p.adresses.length && !p.autres.length && !p.formes.length && !p.numeros.length && !p.zones.length && !p.dates;
+  const profilVide = (p) => !p.noms.length && !p.adresses.length && !p.autres.length && !p.formes.length && !p.numeros.length && !p.zones.length && !p.dates && !p.moi;
   const profilModifie = () => { const p = profilActuel(); return !profilVide(p) && JSON.stringify(p) !== profilSnapshot; };
 
   // Contrôle strict : tout ce qui ne correspond pas exactement au format attendu est refusé.
   const FORME_OK = /^[A-Za-zÀ-ÿ0-9 .\-\/:'’]{2,40}$/;
   function validerProfil(o) {
     if (!o || typeof o !== "object" || Array.isArray(o) || !Number.isInteger(o.v) || o.v < 1 || o.v > FORMAT_PROFIL) return null;
-    const cles = ["v", "noms", "adresses", "autres", "formes", "numeros", "zones", "dates"];
+    const cles = ["v", "noms", "adresses", "autres", "formes", "numeros", "zones", "dates", "moi"];
     o.numeros = o.numeros || []; o.zones = o.zones || []; // profils plus anciens
     if (Object.keys(o).some((k) => !cles.includes(k))) return null;
     const mots = (a) => Array.isArray(a) && a.length <= LIMITES.mots &&
@@ -2998,15 +3327,18 @@
     if (!Array.isArray(o.numeros) || o.numeros.length > LIMITES.formes || !o.numeros.every((n) => typeof n === "string" && /^\d{4,24}$/.test(n))) return null;
     if (!Array.isArray(o.zones) || o.zones.length > 20 || !o.zones.every((z) => Array.isArray(z) && z.length === 4 && z.every((v) => typeof v === "number" && v >= 0 && v <= 1))) return null;
     if (typeof o.dates !== "boolean") return null;
+    if (o.moi !== undefined && !validerMoi(o.moi)) return null;
     return o;
   }
 
   function appliquerProfil(o) {
+    profilSession = JSON.parse(JSON.stringify(o));
     const fusion = (id, a) => { const v = liste(id); a.forEach((x) => { if (!v.includes(x)) v.push(x); }); $(id).value = v.join(", "); };
     fusion("tNames", o.noms); fusion("tAddr", o.adresses); fusion("tOther", o.autres);
     o.formes.forEach((f) => { if (!S.extra.some((r) => r.forme === f)) S.extra.push(formeVersRegle(f)); });
     if (o.dates && !S.extra.some((r) => r.id === "sel-date")) S.extra.push({ id: "sel-date", type: "DATE", re: DATE_RE() });
     o.numeros.forEach((n) => { if (!S.extra.some((r) => r.numero === n)) S.extra.push(numeroVersRegle(n)); });
+    if (o.moi) { moi = o.moi; majMoiAccueil(); }
     // Les zones d'anciens profils sont ignorées : une zone ne vaut que pour le document où elle a été tracée.
     profilSnapshot = JSON.stringify(profilActuel());
     if (S.pages.length) { S.tokens = new Map(); S.counters = {}; detectPages(S.pages); }
@@ -3039,10 +3371,11 @@
   }
   const resume = (o) => {
     const n = o.noms.length + o.adresses.length + o.autres.length;
-    const parts = [`${n} word${n > 1 ? "s" : ""} or name${n > 1 ? "s" : ""}`];
+    const parts = n || !o.moi ? [`${n} word${n > 1 ? "s" : ""} or name${n > 1 ? "s" : ""}`] : [];
     if (o.formes.length) parts.push(`${o.formes.length} number pattern${o.formes.length > 1 ? "s" : ""}`);
     if (o.numeros.length) parts.push(`${o.numeros.length} number${o.numeros.length > 1 ? "s" : ""}`);
     if (o.dates) parts.push("all dates");
+    if (o.moi) parts.unshift("your details (person A)");
     return parts.join(", ");
   };
 
@@ -3361,6 +3694,23 @@
     });
     return out.slice(0, 12);
   }
+  // Words read on the page that are partly, but not fully, under a mask (finger stroke, rectangle or label area).
+  function motsCoupes(p) {
+    if (!p.lines || !p.strokes.length) return [];
+    const hit = strokeMask(p), out = [];
+    const boites = p.boxes.filter((b) => b.active);
+    for (const l of p.lines) for (const w of l.words) {
+      const bb = w.bbox, W = bb.x1 - bb.x0, H = bb.y1 - bb.y0;
+      if (W < 4 || H < 4 || String(w.text).replace(/[^A-Za-zÀ-ÿ0-9]/g, "").length < 3) continue;
+      if (boites.some((b) => b.words.includes(w))) continue;
+      let n = 0, c = 0;
+      for (let i = 1; i <= 8; i++) for (let j = 1; j <= 3; j++) { n++; if (hit(bb.x0 + (W * i) / 9, bb.y0 + (H * j) / 4)) c++; }
+      const f = c / n;
+      if (f >= 0.15 && f <= 0.85) out.push({ x: bb.x0 - 2, y: bb.y0 - 2, w: W + 4, h: H + 4 });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
   // Élargir : le bord avance jusqu'à ce qu'il n'y ait plus d'encre juste derrière (au plus de quelques lettres).
   function elargir(p, d) {
     const st = d.st, e = Math.max(3, Math.round(Math.min(p.img.width, p.img.height) * 0.004));
@@ -3527,6 +3877,8 @@
       try { signatures(p, cache).forEach((r) => ajouter({ tete: 1, label: "Handwritten signature here", texte: "a signature can identify a person", rects: [r] })); } catch (e) {}
       // Tête 3 ter : de l'encre qui touche le bord d'un rectangle tracé à la main (un mot qui continue sous le noir)
       try { bordsQuiDepassent(p, cache).forEach((d) => ajouter({ tete: 3, label: "Sticking out here", texte: "writing touches the edge of the mask", rects: [d.bande], depasse: d })); } catch (e) {}
+      // Also: a word read on the page that a finger stroke or a mask only partly covers (part of it is still readable).
+      try { motsCoupes(p).forEach((r) => ajouter({ tete: 3, label: "Partly erased word here", texte: "part of a word is still visible next to the mask", rects: [r], coupe: true })); } catch (e) {}
       // Deux catégories ou plus encore visibles : on prévient, page par page.
       if (combinaison.size >= 2) {
         for (const [cat, v] of combinaison) items.push({ tete: 0, page: pi, label: "Could identify someone together with the rest: " + cat, texte: v.texte, rects: rectsDe(v.mots), combinaison: true });
@@ -4097,7 +4449,7 @@
 
 
   /* ------------------------- au premier lancement de chaque version : vérifier sa version */
-  const VERSION_APP = "0.9.4";
+  const VERSION_APP = "0.9.5";
   // Les deux seules adresses internet écrites dans le code de Kerckhoffs. Ce sont des liens à ouvrir dans votre navigateur :
   // l'application ne s'y connecte jamais (voir le verrou connect-src dans index.html).
   const ADRESSE_OFFICIELLE = "https://kerckhoffs-1883.github.io/kerckhoffs/";
@@ -4343,6 +4695,15 @@
   const ordinateur = !estTelephone();
   ["choixPC", "mColler", "mCapture", "emptyColler"].forEach((id) => { $(id).hidden = !ordinateur; });
   $("importSous").textContent = ordinateur ? "image or PDF · or drop it here · Ctrl+V" : "photo you already took, image or PDF";
+  // Phone: one paper document, quickly (the photo first). Computer: documents and screenshots (import first, no camera on the home screen).
+  if (ordinateur) {
+    $("goCam").hidden = true;
+    $("goImport").classList.add("primary");
+    // On a computer, "Save" is the main way out; "Send" stays only where the browser can share files.
+    $("btnSave").classList.add("primary");
+    $("btnShare").classList.remove("primary", "big");
+    if (!navigator.canShare) $("btnShare").hidden = true;
+  }
   if (!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia)) { $("goCapture").hidden = true; $("mCapture").hidden = true; }
   const accepte = (f) => f && (/^image\//.test(f.type) || f.type === "application/pdf" || /\.pdf$/i.test(f.name || "") || f.type === "text/plain");
   function ouvrirFichiers(files) {

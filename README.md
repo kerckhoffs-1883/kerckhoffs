@@ -10,6 +10,12 @@ Kerckhoffs removes personal information from a photo or a document before you se
 
 Until the document is confirmed, the screen shows the watermark "ORIGINAL · NOT MASKED · DO NOT SEND".
 
+**My details (optional).** Enter your own name, address, date of birth and numbers (AHV, passport, ID card, IBAN, phone, email) once. Kerckhoffs masks them in every document as person A (`[PERSON_A]`, `[ADDRESS_A]`, `[AVS_A]`…), tells you which of them it found, and masks a number that differs from one of yours by a single digit, so you can check it. Your details stay in memory only. To keep them, save them as an encrypted QR code; keep the QR code and its passphrase in two different places. A forgotten passphrase is no problem: nothing is stored anywhere, so you simply enter your details again.
+
+**Manual mode.** In Settings, "Automatic detection" can be turned off: Kerckhoffs then masks nothing on its own, except your own words and details. Remove Before Flight still checks before sending.
+
+**Long PDFs** are opened 20 pages at a time, so that a phone does not run out of memory.
+
 **Remove Before Flight**, the check before sending, reads again what is still visible and flags what could still identify you: a name after "Mr" or "Mrs", a sensitive word, a barcode, a forgotten date, anything shaped like an identifier, and areas of writing that could not be read (tiny, blurry or handwritten text), in orange. It also warns you when several pieces of information remain visible together (a postcode, an age, sex, health information): combined, they are often enough to find someone. It suggests, you decide. Its rules are in `rules/remove-before-flight.js`.
 
 **To go further with detection:**
