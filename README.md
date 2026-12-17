@@ -44,6 +44,8 @@ Read [TRUST.md](TRUST.md). In short:
 
 Automatic detection can miss something, especially on a blurry photo or handwriting. **Always check** the result before sending it. For patient or client data, the responsibility stays with the professional.
 
+Kerckhoffs also checks how much of each page it really read: it compares the lines of ink on the image with the words it read with assurance. When much is missing, it reads the page a second time on a copy with the light evened out. If part of the page is still not read, it says so and lists the areas not read before sending. It never says that something is absent from a document, only that it was not found.
+
 ## Using Kerckhoffs
 
 Open the official address of Kerckhoffs, **kerckhoffs.app**, on your phone. The code is public: the address of the official repository is given on kerckhoffs.app. Once the page has loaded, it stays available offline. You can add it to your home screen ("Add to Home screen" in the browser menu).

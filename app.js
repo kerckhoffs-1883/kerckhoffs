@@ -404,18 +404,20 @@
       if (pi < 0) return;
       p.boxes.forEach((b) => { if (b.active && !String(b.key).startsWith("ZONE|")) items.push({ p, pi, b }); });
     });
-    if (!items.length) { if (moi) setStatus(compteRenduMoi(), true); return; }
+    // A page not read, or only partly read, is said again in every message that follows: it must never be lost.
+    const lecture = list.some((p) => p.kOff) ? MESSAGE_KOFF + " " : list.some((p) => p.partielle) ? MESSAGE_PARTIEL(list.filter((p) => p.partielle)) + " " : "";
+    if (!items.length) { if (moi || lecture) setStatus(lecture + (moi ? compteRenduMoi() : ""), true); return; }
     const n = items.length, s = n > 1 ? "s" : "";
     $("maTitre").textContent = `${n} item${s} found and masked automatically`;
-    $("maTexte").textContent = "Names, addresses, numbers, dates… Do you want to keep them masked?" + (moi ? " " + compteRenduMoi() : "");
+    $("maTexte").textContent = lecture + "Names, addresses, numbers, dates… Do you want to keep them masked?" + (moi ? " " + compteRenduMoi() : "");
     $("masquageAuto").hidden = false;
     return new Promise((ok) => {
       const fermer = () => { $("masquageAuto").hidden = true; ok(); };
-      $("maTout").onclick = () => { fermer(); setStatus(`${n} item${s} masked. To remove one: the eraser, then tap it.`, true); };
+      $("maTout").onclick = () => { fermer(); setStatus(lecture + `${n} item${s} masked. To remove one: the eraser, then tap it.`, true); };
       $("maRien").onclick = () => {
         items.forEach(({ b }) => { b.active = false; });
         afterEdit(); fermer();
-        setStatus("Nothing is masked. The items found keep a dotted frame: tap one to mask it, or erase with your finger.", true);
+        setStatus(lecture + "Nothing is masked. The items found keep a dotted frame: tap one to mask it, or erase with your finger.", true);
       };
       $("maChoisir").onclick = () => { fermer(); commencerRevue(items); };
     });
@@ -2174,14 +2176,34 @@
   async function ocr(p) {
     if (p.lines) return;
     const w = await getWorker();
-    const copie = pourLecture(p.img), k = copie.facteur;
-    const { data } = await w.recognize(copie);
-    // Les positions lues sur la copie agrandie sont ramenées à l'échelle de l'image.
-    const ramener = (b) => ({ x0: b.x0 / k, y0: b.y0 / k, x1: b.x1 / k, y1: b.y1 / k });
-    p.lines = linesOf(data).map((l) => ({ words: (l.words || []).filter((x) => x.text && x.text.trim()).map((x) => ({ text: x.text, bbox: ramener(x.bbox), conf: x.confidence })) }));
+    const lire = async (source) => {
+      const copie = pourLecture(source), k = copie.facteur;
+      const { data } = await w.recognize(copie);
+      // Les positions lues sur la copie agrandie sont ramenées à l'échelle de l'image.
+      const ramener = (b) => ({ x0: b.x0 / k, y0: b.y0 / k, x1: b.x1 / k, y1: b.y1 / k });
+      const lines = linesOf(data).map((l) => ({ words: (l.words || []).filter((x) => x.text && x.text.trim()).map((x) => ({ text: x.text, bbox: ramener(x.bbox), conf: x.confidence })) }));
+      let mesure = { part: 1, zones: [] };
+      // Only words read with assurance count as read: a blurred line read as gibberish is not read.
+      try { mesure = mesureLecture(p.img, lines.flatMap((l) => l.words).filter((x) => x.conf == null || x.conf >= LECTURE.assurance)); } catch (e) {}
+      return { lines, mesure };
+    };
+    let lu = await lire(p.img);
+    // Much of the visible text not read: a second reading on a copy with the light evened out.
+    // The reading that covers more of the page is kept; nothing is lost if the second one is worse.
+    if (!p.texte && lu.mesure.part < LECTURE.essayerEncore) {
+      try {
+        setStatus("Reading the page again, more carefully…", true);
+        const autre = await lire(normaliserFond(p.img));
+        if (autre.mesure.part > lu.mesure.part) { lu = autre; lu.seconde = true; }
+      } catch (e) {}
+    }
+    p.lines = lu.lines;
+    p.lecture = { part: lu.mesure.part, zones: lu.mesure.zones, seconde: !!lu.seconde };
     p.genre = genreDe(p);
     p.qualite = qualiteDe(p);
     p.kOff = p.qualite === "illisible";
+    // Partly read: most lines of ink were not read, even if the words read look sure.
+    p.partielle = !p.kOff && !p.texte && p.lecture.part < LECTURE.partielle;
     majStyleChip();
   }
   /* La qualité de lecture d'une page, d'après l'assurance du moteur de lecture sur chaque mot.
@@ -2240,7 +2262,89 @@
     if (im.nette < QUALITE.nette || bons < QUALITE.moyenneBons || moy < QUALITE.moyenneMoy) return "moyenne";
     return "bonne";
   }
+  /* How much of the visible text was actually read.
+   * Lines of ink are found on the image itself (independently of the reader), then compared with the words read.
+   * A page where most lines of ink were not read is "partly read": the reader may have missed names and numbers
+   * without any sign of it in its own confidence. Pure function: an image and words in, numbers and areas out. */
+  const LECTURE = { largeur: 1000, partielle: 0.5, essayerEncore: 0.75, nonLue: 0.3, assurance: 60 };
+  function mesureLecture(img, mots) {
+    const W = LECTURE.largeur, s = W / img.width, H = Math.max(1, Math.round(img.height * s));
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.drawImage(img, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data, N = W * H;
+    // grey, lightly smoothed (3x3), then compared with the mean of its 31x31 neighbourhood (integral image)
+    const g0 = new Float32Array(N);
+    for (let i = 0; i < N; i++) g0[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
+    const integ = (a) => { const t = new Float64Array((W + 1) * (H + 1));
+      for (let y = 0; y < H; y++) { let r = 0; for (let xx = 0; xx < W; xx++) { r += a[y * W + xx]; t[(y + 1) * (W + 1) + xx + 1] = t[y * (W + 1) + xx + 1] + r; } }
+      return t; };
+    const moyenne = (t, xx, y, k) => { const x0 = Math.max(0, xx - k), x1 = Math.min(W, xx + k + 1), y0 = Math.max(0, y - k), y1 = Math.min(H, y + k + 1);
+      return (t[y1 * (W + 1) + x1] - t[y0 * (W + 1) + x1] - t[y1 * (W + 1) + x0] + t[y0 * (W + 1) + x0]) / ((x1 - x0) * (y1 - y0)); };
+    const t0 = integ(g0), g = new Float32Array(N);
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) g[y * W + xx] = moyenne(t0, xx, y, 1);
+    const t1 = integ(g), encre = new Uint8Array(N);
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) encre[y * W + xx] = g[y * W + xx] < moyenne(t1, xx, y, 15) - 10 ? 1 : 0;
+    // isolated specks (paper grain, noise) are not ink
+    const net = new Uint8Array(N);
+    for (let y = 1; y < H - 1; y++) for (let xx = 1; xx < W - 1; xx++) {
+      const i = y * W + xx; if (!encre[i]) continue;
+      let n = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) n += encre[i + dy * W + dx];
+      if (n >= 4) net[i] = 1;
+    }
+    // letters of one line are joined: gaps up to 1 % of the width are filled
+    const k = Math.round(W / 100), ligne = Uint8Array.from(net);
+    for (let y = 0; y < H; y++) { let der = -1;
+      for (let xx = 0; xx < W; xx++) if (net[y * W + xx]) { if (der >= 0 && xx - der > 1 && xx - der <= k) ligne.fill(1, y * W + der, y * W + xx); der = xx; } }
+    // words read, in the same scale
+    const lu = new Uint8Array(N);
+    for (const w of mots) { const b = w.bbox;
+      const x0 = Math.max(0, Math.floor(b.x0 * s) - 2), x1 = Math.min(W, Math.ceil(b.x1 * s) + 3), y0 = Math.max(0, Math.floor(b.y0 * s) - 2), y1 = Math.min(H, Math.ceil(b.y1 * s) + 3);
+      for (let y = y0; y < y1; y++) lu.fill(1, y * W + x0, y * W + x1); }
+    // pieces of ink the size of a line of text
+    const vu = new Uint8Array(N), pile = new Int32Array(N);
+    let total = 0, luTotal = 0; const zones = [];
+    for (let i0 = 0; i0 < N; i0++) {
+      if (!ligne[i0] || vu[i0]) continue;
+      let n = 0, aire = 0, minx = W, maxx = 0, miny = H, maxy = 0; pile[n++] = i0; vu[i0] = 1;
+      while (n) { const i = pile[--n], y = (i / W) | 0, xx = i - y * W; aire++;
+        if (xx < minx) minx = xx; if (xx > maxx) maxx = xx; if (y < miny) miny = y; if (y > maxy) maxy = y;
+        if (xx > 0 && ligne[i - 1] && !vu[i - 1]) { vu[i - 1] = 1; pile[n++] = i - 1; }
+        if (xx < W - 1 && ligne[i + 1] && !vu[i + 1]) { vu[i + 1] = 1; pile[n++] = i + 1; }
+        if (y > 0 && ligne[i - W] && !vu[i - W]) { vu[i - W] = 1; pile[n++] = i - W; }
+        if (y < H - 1 && ligne[i + W] && !vu[i + W]) { vu[i + W] = 1; pile[n++] = i + W; } }
+      const w = maxx - minx + 1, h = maxy - miny + 1;
+      if (h < H * 0.006 || h > H * 0.05 || w < H * 0.012 || w > W * 0.9) continue;
+      const remplissage = aire / (w * h);
+      if (remplissage < 0.15 || remplissage > 0.85) continue; // a frame line or a solid bar, not text
+      let couvert = 0;
+      for (let y = miny; y <= maxy; y++) for (let xx = minx; xx <= maxx; xx++) couvert += lu[y * W + xx];
+      const part = couvert / (w * h);
+      total += w * h; luTotal += couvert;
+      if (part < LECTURE.nonLue) zones.push({ x: minx / s, y: miny / s, w: w / s, h: h / s });
+    }
+    return { part: total ? luTotal / total : 1, zones };
+  }
+  // Uneven light (a photo taken under a lamp, a pale copy): each pixel is divided by the brightness around it.
+  // The blur is made by shrinking and enlarging the image, which every browser does the same way.
+  function normaliserFond(src) {
+    const W = src.width, H = src.height;
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(src, 0, 0);
+    const p = document.createElement("canvas"); p.width = Math.max(1, Math.round(W / 40)); p.height = Math.max(1, Math.round(H / 40));
+    const px = p.getContext("2d"); px.imageSmoothingQuality = "high"; px.drawImage(src, 0, 0, p.width, p.height);
+    const f = document.createElement("canvas"); f.width = W; f.height = H;
+    const fx = f.getContext("2d", { willReadFrequently: true }); fx.imageSmoothingQuality = "high"; fx.drawImage(p, 0, 0, W, H);
+    const im = x.getImageData(0, 0, W, H), d = im.data, fond = fx.getImageData(0, 0, W, H).data;
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, (d[i + k] * 235) / Math.max(1, fond[i + k], d[i + k]));
+    x.putImageData(im, 0, 0);
+    return c;
+  }
   const MESSAGE_MOYENNE = "Average quality photo. Kerckhoffs is reliable, but every tool has limits: your own check matters even more.";
+  const MESSAGE_PARTIEL = (pages) => {
+    const pct = Math.round(Math.min(...pages.map((q) => q.lecture.part)) * 100);
+    return `Kerckhoffs could only read part of ${pages.length > 1 ? "some pages" : "this page"} (about ${pct} %). The areas it could not read are listed before sending: check them yourself, and erase with your finger what must disappear.`;
+  };
   const MESSAGE_KOFF = "K:OFF: Kerckhoffs cannot read this document (photo too blurry, or a script it does not know). Automatic detection is turned off: erase with your finger what must disappear.";
   /* Document ou photo ? Un document (lettre, formulaire, tableau, capture d'écran) a beaucoup de mots lisibles et un fond uni ;
    * une photo (des personnes, un lieu) a peu de mots et des couleurs variées. Une lettre photographiée sur une table reste un document. */
@@ -2396,16 +2500,25 @@
   function compteRenduMoi() {
     if (!moi) return "";
     const trouves = new Set(), presque = [];
+    const autresVus = new Set();
     S.pages.forEach((p) => p.boxes.forEach((b) => {
       if (String(b.key).startsWith("MOI|") && b.active) trouves.add(String(b.key).split("|")[1]);
+      if (String(b.key).startsWith("MOI|NUMERO|") && b.active) autresVus.add(Number(String(b.key).split("|")[2]));
       if (String(b.key).startsWith("PRES|")) presque.push(b);
     }));
     const champ = { PERSONNE: "nom", ADRESSE: "adresse", EMAIL: "email", NAISSANCE: "naissance", AVS: "avs", PASSPORT: "passeport", IDCARD: "identite", IBAN: "iban", TEL: "tel" };
     const donnes = ["nom", "adresse", "naissance", "email", "avs", "passeport", "identite", "iban", "tel"].filter((k) => (k === "nom" ? moi.prenom || moi.nom : moi[k]));
     const vus = donnes.filter((k) => [...trouves].some((t) => champ[t] === k));
     const absents = donnes.filter((k) => !vus.includes(k));
-    let t = `Your details: ${vus.length ? vus.length + " found and masked as person A (" + vus.map((k) => NOMS_MOI[k]).join(", ") + ")" : "none found"}.`;
-    if (absents.length) t += ` Not in this document: ${absents.map((k) => NOMS_MOI[k]).join(", ")}.`;
+    // The other numbers (insurance, file…) are reported too, by their place in the list, never by their value.
+    const autres = moi.autres || [];
+    const nomAutre = (i) => (autres.length > 1 ? `other number ${i + 1}` : "other number");
+    const noms = vus.map((k) => NOMS_MOI[k]).concat(autres.map((v, i) => i).filter((i) => autresVus.has(i)).map(nomAutre));
+    const manquants = absents.map((k) => NOMS_MOI[k]).concat(autres.map((v, i) => i).filter((i) => !autresVus.has(i)).map(nomAutre));
+    let t = `Your details: ${noms.length ? noms.length + " found and masked as person A (" + noms.join(", ") + ")" : "none found"}.`;
+    // Never "not in this document": Kerckhoffs only knows what it found, not what is absent.
+    if (manquants.length) t += ` Not found: ${manquants.join(", ")}.`;
+    if (manquants.length && S.pages.some((p) => p.kOff || p.partielle)) t += " Kerckhoffs could not read everything: look for them yourself.";
     if (presque.length) t += ` ${presque.length} number${presque.length > 1 ? "s look" : " looks"} like one of yours, with one digit different: masked, but check ${presque.length > 1 ? "them" : "it"}.`;
     return t;
   }
@@ -2886,6 +2999,7 @@
       let galerie = S.galerie ? PHRASE_GALERIE + " " : ""; S.galerie = false;
       // La qualité : K:OFF si une page ne se lit pas du tout ; sinon, une seule fois, le message de qualité moyenne.
       if (list.some((q) => q.kOff)) galerie = MESSAGE_KOFF + " " + galerie;
+      else if (list.some((q) => q.partielle)) galerie = MESSAGE_PARTIEL(list.filter((q) => q.partielle)) + " " + galerie;
       else if (!S.qualiteDite && list.some((q) => q.qualite === "moyenne")) { S.qualiteDite = true; galerie = MESSAGE_MOYENNE + " " + galerie; }
       if (message) setStatus(galerie + message() + manque, !!(manque || galerie)); else setStatus(galerie + (n || flagged ? `${n} area${n > 1 ? "s" : ""} masked automatically.${flagged ? ` ${flagged} suggested but not masked (orange frame): to decide before sending.` : ""} Check, and complete with your finger.`
                   : list.some((q) => q.kOff) ? "" : "Nothing found automatically. For names, write them in “Settings”, or erase them with your finger.") + manque, !!(manque || galerie));
@@ -3768,6 +3882,12 @@
         // (signatures, codes-barres) : mieux vaut un signalement de trop qu'une date de naissance oubliée.
         items.push({ tete: 0, page: pi, label: "K:OFF: Kerckhoffs does not read this page", texte: "read all of it yourself", rects: [{ x: 0, y: 0, w: p.img.width, h: p.img.height }], kOff: true });
       }
+      // Lines of ink that the reader did not read: shown, never assumed empty.
+      if (!p.kOff && p.lecture && p.lecture.zones.length) {
+        const z = p.lecture.zones;
+        if (p.partielle) items.push({ tete: 0, page: pi, label: `Kerckhoffs could only read part of this page (about ${Math.round(p.lecture.part * 100)} %)`, texte: `${z.length} area${z.length > 1 ? "s" : ""} not read: look at ${z.length > 1 ? "them" : "it"} yourself`, rects: z.map((r) => ({ ...r })), nonLu: true });
+        else items.push({ tete: 0, page: pi, label: `Not read by Kerckhoffs: ${z.length} small area${z.length > 1 ? "s" : ""}`, texte: "look at what is written there", rects: z.map((r) => ({ ...r })), nonLu: true });
+      }
       const cache = couvert(p);
       const vu = new Set();
       const ajouter = (it) => {
@@ -4449,7 +4569,7 @@
 
 
   /* ------------------------- au premier lancement de chaque version : vérifier sa version */
-  const VERSION_APP = "0.9.5";
+  const VERSION_APP = "0.9.6";
   // Les deux seules adresses internet écrites dans le code de Kerckhoffs. Ce sont des liens à ouvrir dans votre navigateur :
   // l'application ne s'y connecte jamais (voir le verrou connect-src dans index.html).
   const ADRESSE_OFFICIELLE = "https://kerckhoffs-1883.github.io/kerckhoffs/";
