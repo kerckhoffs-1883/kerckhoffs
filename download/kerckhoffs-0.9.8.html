@@ -17910,7 +17910,60 @@ Kerckhoffs.ajouterVocabulaire({
         p.boxes.splice(p.boxes.indexOf(b), 1);
       }
     }
+    try { rechercheTexte(p, previous); } catch (e) { /* the text search never stops the reading */ }
     attribuerJetons();
+  }
+  /* The text search, from the start of the work (0.9.8, the author's idea): the whole text of the page is joined
+   * without spaces, punctuation or capitals, and what you asked to mask (your details, your words, everything
+   * masked once, on any page) is looked for in it. A name cut between two lines, stuck together, split or inside
+   * a word (a web address) is masked at once, with the same type, and listed again before sending if anything is left. */
+  const plat = (t) => norm(String(t)).replace(/[^a-z0-9]/g, "");
+  function valeursCherchees() {
+    const out = new Map(); // flat text -> type
+    const ajouter = (v, type) => {
+      if (!v) return;
+      const tout = plat(v);
+      if (tout.length >= 5 && !out.has(tout)) out.set(tout, type);
+      String(v).split(/[\s,;:/]+/).forEach((m) => { const x = plat(m); if (x.length >= 5 && !/^\d+$/.test(x) && !K.estCourant(m) && !out.has(x)) out.set(x, type); });
+    };
+    if (moi) {
+      ajouter([moi.prenom, moi.nom].filter(Boolean).join(" "), "PERSONNE"); ajouter(moi.prenom, "PERSONNE"); ajouter(moi.nom, "PERSONNE");
+      ajouter(moi.adresse, "ADRESSE"); ajouter(moi.email, "EMAIL");
+      NUMEROS_MOI.forEach(([k, type]) => ajouter(moi[k], type));
+      (moi.autres || []).forEach((v) => ajouter(v, "NUMERO"));
+    }
+    userTerms().filter((t) => !t.appris && !t.needle).forEach((t) => ajouter(t.value, t.type));
+    S.pages.forEach((q) => q.boxes.forEach((b) => { if (b.active && !String(b.key).startsWith("TEXTE|")) ajouter(b.value, b.type); }));
+    return out;
+  }
+  function rechercheTexte(p, previous) {
+    const cherches = valeursCherchees();
+    if (!cherches.size) return;
+    const pris = new Set(p.boxes.flatMap((b) => b.words || []));
+    let texte = ""; const mots = [];
+    p.lines.forEach((l) => l.words.forEach((w) => {
+      const t = plat(w.text); if (!t) return;
+      mots.push({ w, debut: texte.length, fin: texte.length + t.length }); texte += t;
+    }));
+    const motA = (i) => { let a = 0, b = mots.length - 1; while (a < b) { const m = (a + b) >> 1; if (mots[m].fin <= i) a = m + 1; else b = m; } return a; };
+    for (const [n, type] of cherches) {
+      let k = -1;
+      while ((k = texte.indexOf(n, k + 1)) > -1) {
+        const ia = motA(k), iz = motA(k + n.length - 1), touches = mots.slice(ia, iz + 1).map((m) => m.w);
+        // One whole word that is exactly the value was already handled (and a name in small letters is left, on purpose).
+        if (touches.length === 1 && plat(touches[0].text) === n) continue;
+        if (touches.some((w) => pris.has(w))) continue;
+        touches.forEach((w) => pris.add(w));
+        const rects = rectsDe(touches);
+        const x0 = Math.min(...rects.map((r) => r.x)), y0 = Math.min(...rects.map((r) => r.y));
+        const x1 = Math.max(...rects.map((r) => r.x + r.w)), y1 = Math.max(...rects.map((r) => r.y + r.h));
+        const key = "TEXTE|" + n, box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rects, key, type, value: touches.map((w) => w.text).join(" "),
+          token: "", words: touches, active: true, demande: true, source: "the text search (cut, stuck together or inside a word)" };
+        box.ancre = key + "@" + Math.round(x0) + "," + Math.round(y0);
+        if (previous && previous.get(box.ancre) === false) box.active = false;
+        p.boxes.push(box);
+      }
+    }
   }
   // Un mot qui ressemble à un prénom ou à un nom : « HUGO », « Dominguez », « Muster-Meier ».
   const MOTS_REPERES = new Set(["owner", "holder", "applicant", "titulaire", "demandeur", "demanderesse", "inhaber", "inhaberin",
@@ -19008,6 +19061,53 @@ Kerckhoffs.ajouterVocabulaire({
       const els = [...m.keys()].flatMap((t) => parJeton.get(t));
       items.push({ tete: 0, ...surPage(els), label: "The same text is in two different groups", texte: [...m.keys()].join(" and "), groupe: els });
     }
+    // The final text check (0.9.8, the author's idea): all the text still visible, on every page, is joined without
+    // spaces, punctuation or capitals, and every value already masked is looked for in it. This finds a name cut
+    // between two lines (« Marie- » / « Claire »), written stuck together or split (« PERRE NOUD »), inside a web address,
+    // or forgotten on another page. An exact single word is already caught above, so only the other cases are added.
+    try {
+      const plat = (t) => norm(String(t)).replace(/[^a-z0-9]/g, "");
+      const cherches = new Set();
+      const ajouterValeur = (v) => {
+        if (!v) return;
+        const tout = plat(v);
+        if (tout.length >= 5) cherches.add(tout);
+        String(v).split(/[\s,;:/]+/).forEach((m) => { const x = plat(m); if (x.length >= 5 && !/^\d+$/.test(x) && !K.estCourant(m)) cherches.add(x); });
+      };
+      S.pages.forEach((p) => {
+        p.boxes.forEach((b) => { if (b.active) ajouterValeur(b.value); });
+        p.strokes.forEach((st) => { if (st.etiq && st.etiq.value) ajouterValeur(st.etiq.value); });
+      });
+      if (moi) Object.values(moi).forEach((v) => (Array.isArray(v) ? v : [v]).forEach((x) => { if (typeof x === "string") ajouterValeur(x); }));
+      // The visible text, letter by letter, each letter remembering its word.
+      let texte = ""; const mots = [];
+      S.pages.forEach((p, pi) => {
+        if (p.kOff || !p.lines) return;
+        const c = couvert(p);
+        p.lines.forEach((l) => l.words.forEach((w) => {
+          if (c((w.bbox.x0 + w.bbox.x1) / 2, (w.bbox.y0 + w.bbox.y1) / 2)) return;
+          const t = plat(w.text); if (!t) return;
+          const m = { pi, w, debut: texte.length };
+          texte += t; m.fin = texte.length; mots.push(m);
+        }));
+      });
+      const motA = (i) => { let a = 0, b = mots.length - 1; while (a < b) { const m = (a + b) >> 1; if (mots[m].fin <= i) a = m + 1; else b = m; } return mots[a]; };
+      const dejaSignale = new Set(items.flatMap((it) => (it.rects || []).map((r) => it.page + ":" + Math.round(r.x) + "," + Math.round(r.y))));
+      for (const n of cherches) {
+        let k = -1;
+        while ((k = texte.indexOf(n, k + 1)) > -1) {
+          const a = motA(k), z = motA(k + n.length - 1);
+          const touches = mots.slice(mots.indexOf(a), mots.indexOf(z) + 1);
+          // One word that is exactly the value: already handled by the checks above.
+          if (touches.length === 1 && plat(a.w.text) === n) continue;
+          const surPage = touches.filter((m) => m.pi === a.pi);
+          const rects = rectsDe(surPage.map((m) => m.w));
+          if (rects.every((r) => dejaSignale.has(a.pi + ":" + Math.round(r.x) + "," + Math.round(r.y)))) continue;
+          rects.forEach((r) => dejaSignale.add(a.pi + ":" + Math.round(r.x) + "," + Math.round(r.y)));
+          items.push({ tete: 1, page: a.pi, label: "Still in the text: a masked value", texte: touches.map((m) => m.w.text).join(" "), rects });
+        }
+      }
+    } catch (e) { /* the final text check never blocks sending */ }
     // Fewer points: many items of the same kind on one page become a single point (Mask / Leave them all).
     const groupes = new Map(), out = [];
     for (const it of items) {
