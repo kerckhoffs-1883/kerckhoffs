@@ -7,7 +7,7 @@
  * 3. Second verrou : refuse toute requête vers un autre site que celui de Kerckhoffs.
  * Changez VERSION à chaque mise à jour de l'application, puis signez-la (tools/sign.mjs).
  */
-const VERSION = "kerckhoffs-v0.9.6";
+const VERSION = "kerckhoffs-v0.9.7";
 const FILES = [
   "./",
   "index.html",
